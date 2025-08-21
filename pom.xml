@@ -70,7 +70,8 @@
 		<module>plugin-archetype</module>
     	<module>web</module>
 		<module>irobot-plugin</module>
-  	</modules>
+		<module>plugins/prelogin-plugin</module>
+	</modules>
 
 	<dependencyManagement>
 		<dependencies>

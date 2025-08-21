@@ -4,18 +4,10 @@ package ntut.edu.aiguide.crawljax.plugins;
 import java.io.File;
 import java.io.FileReader;
 import java.io.IOException;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.LinkedList;
-import java.util.List;
-import java.util.Map;
-import java.util.Queue;
-import java.util.Set;
-import java.util.Stack;
+import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.xml.xpath.XPathExpressionException;
 
@@ -65,8 +57,8 @@ import ntut.edu.aiguide.crawljax.plugins.domain.State;
 import ntut.edu.aiguide.crawljax.plugins.domain.XPathGenerator;
 
 public class AIGuidePlugin implements OnBrowserCreatedPlugin, OnNewFoundStatePlugin, OnCountingDepthPlugin,
-                                        PreStateCrawlingPlugin, PostCrawlingPlugin, OnHtmlAttributeFilteringPlugin,
-                                        OnUrlLoadPlugin {
+        PreStateCrawlingPlugin, PostCrawlingPlugin, OnHtmlAttributeFilteringPlugin,
+        OnUrlLoadPlugin {
     private static final Logger LOGGER = LoggerFactory.getLogger(AIGuidePlugin.class);
     private final ProcessingDirectiveManagement processingDirectiveManagement ;
     private final ServerInstanceManagement serverInstanceManagement;
@@ -79,6 +71,11 @@ public class AIGuidePlugin implements OnBrowserCreatedPlugin, OnNewFoundStatePlu
     private List<InputPage> inputPages = new LinkedList<>();
     private StateFlowGraph stateFlowGraph;
     private int resetCounter = 0;
+    // === 可配置參數 ===
+    private PreLoginConfig preLoginConfig = PreLoginConfig.disabled();
+
+    // 只執行一次
+    private final AtomicBoolean didPreLogin = new AtomicBoolean(false);
 
     /**
      * @param directivePath
@@ -98,6 +95,11 @@ public class AIGuidePlugin implements OnBrowserCreatedPlugin, OnNewFoundStatePlu
         this.serverInstanceManagement = serverInstanceManagement;
         this.serverPort = serverPort;
         createVariableElementsList();
+        this.preLoginConfig = PreLoginConfig.disabled(); // 再保險明確一次
+    }
+
+    public void setPreLoginConfig(PreLoginConfig preLoginConfig) {
+        this.preLoginConfig = preLoginConfig;
     }
 
     private void createVariableElementsList() {
@@ -138,6 +140,29 @@ public class AIGuidePlugin implements OnBrowserCreatedPlugin, OnNewFoundStatePlu
     @Override
     public void onBrowserCreated(EmbeddedBrowser browser) {
         this.browser = browser;
+    }
+
+    private void preloginApplication(EmbeddedBrowser browser) throws Exception {
+        System.out.println("[AIGuidePlugin] PreLogin start -> " + this.preLoginConfig.loginUri);
+        browser.goToUrl(this.preLoginConfig.loginUri);
+
+        // 填帳密
+        browser.input(new Identification(Identification.How.xpath,
+                this.preLoginConfig.usernameXpath), this.preLoginConfig.username);
+        browser.input(new Identification(Identification.How.xpath,
+                this.preLoginConfig.passwordXpath),  this.preLoginConfig.password);
+
+        // 點擊提交
+        browser.getWebElement(new Identification(Identification.How.xpath,
+                this.preLoginConfig.submitXpath)).click();
+
+        // 粗略等待（你說可以用 sleep）
+        Thread.sleep(5000);
+
+        // 簡單驗證（可換成檢查登出按鈕、dashboard 元素等）
+        // 若需要更穩妥，可改成輪詢 elementExists(...) 搭配 timeout
+        // boolean ok = browser.elementExists(new Identification(Identification.How.xpath, "//*[@id='some-dashboard']"));
+        // if (!ok) throw new RuntimeException("Astuto login may have failed.");
     }
 
     // remove all variable list on dom
@@ -253,6 +278,16 @@ public class AIGuidePlugin implements OnBrowserCreatedPlugin, OnNewFoundStatePlu
     @Override
     public void preStateCrawling(CrawlerContext context, ImmutableList<CandidateElement> candidateElements, StateVertex currentState) {
         LOGGER.debug("In preStateCrawling");
+        if (preLoginConfig != null && preLoginConfig.enable
+                && didPreLogin.compareAndSet(false, true)) {
+            try {
+                this.browser = context.getBrowser();               // 共用實例
+                preloginApplication(this.browser);  // 你已經寫好的方法
+            } catch (Exception e) {
+                didPreLogin.set(false); // 想允許重試就解鎖
+                LOGGER.warn("PreLogin failed", e);
+            }
+        }
         boolean isCurrentStateIsDirective = false;
         if (!isDirectiveProcess) {
             isCurrentStateIsDirective = processingDirectiveManagement.isCurrentStateIsDirective(currentState.getStrippedDom());
